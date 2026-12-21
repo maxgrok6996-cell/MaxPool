@@ -1,0 +1,36 @@
+{
+    "Preload": [
+      {
+        "type": "image",
+        "key": "Live Plus",
+        "url": "assets/Live Plus.png",
+        "overwrite": false
+      },
+      {
+        "type": "image",
+        "key": "Logo",
+        "url": "assets/Logo.png",
+        "overwrite": false
+      },
+      {
+        "type": "image",
+        "key": "LogoActive",
+        "url": "assets/LogoActive.png",
+        "overwrite": false
+      },{
+        "type": "atlas",
+        "key": "verified",
+        "textureURL": "assets/verified.png",
+        "atlasURL": "assets/verified.json",
+        "format": "TEXTURE_ATLAS_JSON_HASH"
+      }
+      
+    ],
+    "meta": {
+      "generated": "1711426948996",
+      "app": "Phaser Editor",
+      "url": "http://phasereditor.boniatillo.com",
+      "version": "1.0",
+      "copyright": "Arian Fornaris (c) 2015,2016"
+    }
+  }
