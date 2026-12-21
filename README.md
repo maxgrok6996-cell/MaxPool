@@ -1,3 +1,0 @@
-# MaxPool
-
-Created with ZiptoGit.
