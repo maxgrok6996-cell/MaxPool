@@ -248,11 +248,42 @@
     }
   }
 
+  function openPrintsStore(ER) {
+    var store = ER.screenStore
+    if (!store || !ER.screenSwitcher_openOverlayScreen) return
+    playClick()
+    store.typeOpen = 'prints'
+    store.currentPrintsItems = 0
+    try {
+      store.resetTabs()
+      store.Btn_Tab_Prints.loadTexture('pak_game', 'Btn_Tab_Active')
+    } catch (error) {}
+    ER.screenSwitcher_openOverlayScreen(store)
+  }
+
+  // The in-game print button originally cycled to the next print on each click;
+  // it should open the Table Prints shop instead.
+  function rewireGamePrintButtons(ER) {
+    var sg = ER.screenGame
+    if (!sg) return
+    var keys = ['img_prints', 'img_prints_mob']
+    for (var i = 0; i < keys.length; i++) {
+      var btn = sg[keys[i]]
+      if (!btn || btn.__plpPrintsMenu || !btn.events) continue
+      btn.__plpPrintsMenu = true
+      btn.events.onInputDown.removeAll()
+      btn.events.onInputDown.add(function () {
+        openPrintsStore(ER)
+      })
+    }
+  }
+
   function tick() {
     requestAnimationFrame(tick)
     try {
       var plp = window.__PLP
       if (!plp || !plp.game || !plp.ER) return
+      rewireGamePrintButtons(plp.ER)
       var store = plp.ER.screenStore
       var storeVisible = !!(store && store.screenGroup && store.screenGroup.visible && store.typeOpen === 'prints')
       syncButtons(storeVisible)

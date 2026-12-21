@@ -627,7 +627,7 @@
     title.anchor.set(0.5)
     title.setShadow(0, 4, 'rgba(0,0,0,0.8)', 0, true, true)
     ui.panel.addChild(title)
-    var sub = mkText(0, -PANEL_H / 2 + 92, 'MENU SECRETO  ·  PHASER 3D', 18, '#ffd9a6', { stroke: '#2a1205', strokeThickness: 4 })
+    var sub = mkText(0, -PANEL_H / 2 + 92, 'SECRET MENU  ·  PHASER 3D', 18, '#ffd9a6', { stroke: '#2a1205', strokeThickness: 4 })
     sub.anchor.set(0.5)
     ui.panel.addChild(sub)
 
@@ -646,18 +646,18 @@
     var startY = -PANEL_H / 2 + 156
     var gap = 70
     ui.panel.addChild(
-      makeToggle(startY + gap * 0, '1 · MODO AUTOMATICO INVENCIBLE', 'autoInvincible', function (v) {
+      makeToggle(startY + gap * 0, '1 · INVINCIBLE AUTO MODE', 'autoInvincible', function (v) {
         T.autoInvincible = v
         applyAutoInvincible()
       }),
     )
     ui.panel.addChild(
-      makeToggle(startY + gap * 1, '2 · AIM PREDICTIVO ULTRA', 'aimUltra', function (v) {
+      makeToggle(startY + gap * 1, '2 · ULTRA PREDICTIVE AIM', 'aimUltra', function (v) {
         T.aimUltra = v
       }),
     )
     ui.panel.addChild(
-      makeSlider(startY + gap * 2, '3 · TAMANO TRONERAS', 'pockets', 0.5, 3.5, 0.05, function (v) {
+      makeSlider(startY + gap * 2, '3 · POCKET SIZE', 'pockets', 0.5, 3.5, 0.05, function (v) {
         return 'x' + v.toFixed(2)
       }, function (v) {
         T.pocketK = v
@@ -665,19 +665,19 @@
       }),
     )
     ui.panel.addChild(
-      makeSlider(startY + gap * 3, '4 · VELOCIDAD JUEGO', 'speed', 0.26, 12, 0.01, function (v) {
+      makeSlider(startY + gap * 3, '4 · GAME SPEED', 'speed', 0.26, 12, 0.01, function (v) {
         return v.toFixed(2) + 'x'
       }, function (v) {
         T.speed = v
       }),
     )
     ui.panel.addChild(
-      makeToggle(startY + gap * 4, '5 · TRONERAS IMAN', 'magnet', function (v) {
+      makeToggle(startY + gap * 4, '5 · MAGNET POCKETS', 'magnet', function (v) {
         T.magnet = v
       }),
     )
     ui.panel.addChild(
-      makeButton(startY + gap * 5 + 24, '6 · DESCONECTAR RIVAL Y GANAR', TEX.btnRed, function () {
+      makeButton(startY + gap * 5 + 24, '6 · DISCONNECT RIVAL AND WIN', TEX.btnRed, function () {
         setPanelVisible(false)
         try {
           plp.ctrl.winDisconnect()
@@ -685,21 +685,21 @@
       }),
     )
     ui.panel.addChild(
-      makeButton(startY + gap * 6 + 24, '7 · GANAR TODOS LOS TROFEOS', TEX.btnGold, function () {
+      makeButton(startY + gap * 6 + 24, '7 · WIN ALL TROPHIES', TEX.btnGold, function () {
         T.trophiesAll = true
         try {
           if (plp.EE.playersParams && plp.EE.playersParams[0]) plp.EE.playersParams[0].Trophies = 999999
         } catch (e) {}
-        showPanelToast('TROFEOS: 999,999')
+        showPanelToast('TROPHIES: 999,999')
       }),
     )
     ui.panel.addChild(
-      makeToggle(startY + gap * 7 + 24, '8 · TRONERA LIBRE (TOCA UNA BOLA)', 'potMode', function (v) {
+      makeToggle(startY + gap * 7 + 24, '8 · FREE POCKET (TAP A BALL)', 'potMode', function (v) {
         T.potMode = v
       }),
     )
 
-    var footer = mkText(0, PANEL_H / 2 - 44, 'TROLL MODE  ·  SOLO CONTRA LA IA', 16, '#ffe3b8', { stroke: '#2a1205', strokeThickness: 4 })
+    var footer = mkText(0, PANEL_H / 2 - 44, 'TROLL MODE  ·  VS AI ONLY', 16, '#ffe3b8', { stroke: '#2a1205', strokeThickness: 4 })
     footer.anchor.set(0.5)
     ui.panel.addChild(footer)
     ui.panel.visible = false
@@ -716,7 +716,7 @@
     ui.sliders.speed.value = 1
     setSliderVisual(ui.sliders.speed)
 
-    ui.potHint = mkText(600, 60, 'MODO TRONERA: TOCA LA BOLA QUE QUIERAS METER', 24, '#b6ff3b', {
+    ui.potHint = mkText(600, 60, 'POCKET MODE: TAP THE BALL YOU WANT TO POT', 24, '#b6ff3b', {
       stroke: '#160530',
       strokeThickness: 7,
     })

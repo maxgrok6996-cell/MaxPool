@@ -370,7 +370,18 @@ io.on('connection', (socket) => {
     if (ack) ack({ done: true })
   })
 
+  // Bot matches route every shot (player and bot) through stickShot and only
+  // execute it once the ack echoes the shot vector back.
+  socket.on('stickShot', (raw, ...rest) => {
+    const ack = getAck(rest)
+    if (!ack) return
+    const shot = (typeof raw === 'object' && raw) || decodeClientPayload(raw) || {}
+    ack(clone(shot))
+  })
+
   socket.onAny((event, ...args) => {
+    if (event !== 'ping') console.log('[v0] socket event:', event, typeof args[0] === 'string' ? args[0].slice(0, 600) : JSON.stringify(args[0] || null).slice(0, 600))
+    if (event === 'stickShot') return
     if (event === 'join' || event === 'ping' || event === 'matchplayNew' || event === 'matchcancel' || event === 'winGame') return
     if (event === 'getRanking' || event === 'getHistory' || event === 'getShop' || event === 'getBonus' || event === 'getUser') return
     if (event === 'buyProduct' || event === 'sellProduct' || event === 'reconnectedSocket') return

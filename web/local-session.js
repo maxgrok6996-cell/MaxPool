@@ -253,6 +253,13 @@
       clearTime: function (args, ack) {
         if (ack) ack({ ok: true })
       },
+      stickShot: function (args, ack) {
+        if (!ack) return
+        var shot = (args[0] && typeof args[0] === 'object') ? args[0] : (decodePayload(args[0]) || {})
+        setTimeout(function () {
+          ack(JSON.parse(JSON.stringify(shot)))
+        }, 0)
+      },
       awgawgagwe: function (args, ack) {
         if (ack) ack({})
       },
