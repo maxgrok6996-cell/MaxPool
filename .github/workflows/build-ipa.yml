@@ -1,0 +1,1109 @@
+name: Build MaxPool iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Generar proyecto nativo Swift
+        run: |
+          mkdir -p AppBuild/Sources
+
+          cat << 'EOF' > AppBuild/Sources/App.swift
+          import SwiftUI
+          import WebKit
+          import Network
+          import UniformTypeIdentifiers
+          import AVFoundation
+
+          @main
+          struct MaxPoolApp: App {
+              @StateObject private var server = LocalWebServer(port: 8000)
+
+              var body: some Scene {
+                  WindowGroup {
+                      Group {
+                          if server.isReady {
+                              DesktopWebView(url: URL(string: "http://localhost:8000/index.html")!)
+                          } else {
+                              Color.black
+                          }
+                      }
+                      .ignoresSafeArea(.all)
+                      .statusBar(hidden: true)
+                      .onAppear {
+                          activateAudioSession()
+                          server.start()
+                      }
+                  }
+              }
+
+              private func activateAudioSession() {
+                  do {
+                      let session = AVAudioSession.sharedInstance()
+                      try session.setCategory(.playback, mode: .default, options: [])
+                      try session.setActive(true, options: [])
+                  } catch {
+                      print("Audio session error: \(error)")
+                  }
+              }
+          }
+
+          class LocalWebServer: ObservableObject {
+              @Published var isReady = false
+              private var listener: NWListener?
+              private let port: NWEndpoint.Port
+              private let webRoot: URL?
+
+              init(port: UInt16) {
+                  self.port = NWEndpoint.Port(rawValue: port)!
+                  self.webRoot = Bundle.main.url(forResource: "web", withExtension: nil)
+              }
+
+              func start() {
+                  guard listener == nil else { return }
+                  do {
+                      let params = NWParameters.tcp
+                      params.allowLocalEndpointReuse = true
+                      listener = try NWListener(using: params, on: port)
+                      listener?.newConnectionHandler = { [weak self] connection in
+                          self?.handleConnection(connection)
+                      }
+                      listener?.stateUpdateHandler = { [weak self] state in
+                          if case .ready = state {
+                              DispatchQueue.main.async { self?.isReady = true }
+                          }
+                      }
+                      listener?.start(queue: .global(qos: .userInitiated))
+                  } catch {
+                      print("Error iniciando servidor: \(error)")
+                  }
+              }
+
+              private func handleConnection(_ connection: NWConnection) {
+                  connection.start(queue: .global(qos: .userInitiated))
+                  connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+                      guard let self = self, let data = data, let request = String(data: data, encoding: .utf8) else {
+                          connection.cancel()
+                          return
+                      }
+                      self.processRequest(request, connection: connection)
+                  }
+              }
+
+              private func processRequest(_ request: String, connection: NWConnection) {
+                  let firstLine = request.components(separatedBy: "\r\n").first ?? ""
+                  let parts = firstLine.components(separatedBy: " ")
+                  var path = parts.count > 1 ? parts[1] : "/index.html"
+                  if let qIndex = path.firstIndex(of: "?") { path = String(path[..<qIndex]) }
+                  if path == "/" { path = "/index.html" }
+                  if path.hasPrefix("/") { path.removeFirst() }
+
+                  guard let webRoot = webRoot else {
+                      sendResponse(connection: connection, status: "404 Not Found", mime: "text/plain", body: Data())
+                      return
+                  }
+
+                  let fileURL = webRoot.appendingPathComponent(path)
+                  if let fileData = try? Data(contentsOf: fileURL) {
+                      sendResponse(connection: connection, status: "200 OK", mime: mimeType(for: fileURL.pathExtension), body: fileData)
+                  } else {
+                      sendResponse(connection: connection, status: "404 Not Found", mime: "text/plain", body: Data("Not Found".utf8))
+                  }
+              }
+
+              private func sendResponse(connection: NWConnection, status: String, mime: String, body: Data) {
+                  var header = "HTTP/1.1 \(status)\r\n"
+                  header += "Content-Type: \(mime)\r\n"
+                  header += "Content-Length: \(body.count)\r\n"
+                  header += "Access-Control-Allow-Origin: *\r\n"
+                  header += "Cross-Origin-Opener-Policy: same-origin\r\n"
+                  header += "Cross-Origin-Embedder-Policy: require-corp\r\n"
+                  header += "Connection: close\r\n\r\n"
+                  var responseData = Data(header.utf8)
+                  responseData.append(body)
+                  connection.send(content: responseData, completion: .contentProcessed { _ in connection.cancel() })
+              }
+
+              private func mimeType(for ext: String) -> String {
+                  switch ext.lowercased() {
+                  case "html", "htm": return "text/html; charset=utf-8"
+                  case "js", "mjs": return "application/javascript; charset=utf-8"
+                  case "css": return "text/css; charset=utf-8"
+                  case "json": return "application/json; charset=utf-8"
+                  case "wasm": return "application/wasm"
+                  case "png": return "image/png"
+                  case "jpg", "jpeg": return "image/jpeg"
+                  case "svg": return "image/svg+xml"
+                  case "mp3": return "audio/mpeg"
+                  case "ogg": return "audio/ogg"
+                  case "wav": return "audio/wav"
+                  case "data", "bin", "unityweb": return "application/octet-stream"
+                  default: return UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+                  }
+              }
+          }
+
+          struct DesktopWebView: UIViewRepresentable {
+              let url: URL
+
+              func makeUIView(context: Context) -> WKWebView {
+                  let prefs = WKWebpagePreferences()
+                  prefs.preferredContentMode = .desktop
+                  prefs.allowsContentJavaScript = true
+
+                  let config = WKWebViewConfiguration()
+                  config.defaultWebpagePreferences = prefs
+                  config.allowsInlineMediaPlayback = true
+                  config.mediaTypesRequiringUserActionForPlayback = []
+                  config.allowsAirPlayForMediaPlayback = true
+
+                  let desktopSpoofJS = """
+                  Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; } });
+                  Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; } });
+                  Object.defineProperty(navigator, 'userAgent', {
+                    get: function() {
+                      return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+                    }
+                  });
+
+                  (function () {
+                    var bridgeOn = false;
+                    var bridgeTimer = null;
+                    var primaryId = null;
+                    var secondaryId = null;
+                    var leftDown = false;
+                    var shiftDown = false;
+                    var lastX = 0;
+                    var lastY = 0;
+                    var panelOpen = false;
+                    var swallowUntil = 0;
+                    var virtualX = window.innerWidth / 2;
+                    var virtualY = window.innerHeight / 2;
+                    var trackpadFingerId = null;
+                    var trackpadEffectId = null;
+                    var trackpadLastX = 0;
+                    var trackpadLastY = 0;
+                    var SENSITIVITY = 1.35;
+                    var audioContexts = [];
+                    var autoSequenceDone = false;
+                    var guestClickDone = false;
+
+                    // Tiempos de arranque rápido tras pasar la pantalla negra
+                    var START_DELAY_MS = 500;       // espera corta si no hay botón DOM y se detecta canvas listo
+                    var GUEST_BTN_DELAY_MS = 150;   // espera mínima si el botón DOM "Play as guest" ya apareció
+                    var MAX_READY_WAIT_MS = 15000;  // tiempo máximo esperando canvas/pantalla de carga
+
+                    (function patchAudio() {
+                      var OrigAC = window.AudioContext || window.webkitAudioContext;
+                      if (!OrigAC) return;
+                      function wrap(Ctx) {
+                        function PatchedAudioContext() {
+                          var ctx = new Ctx();
+                          audioContexts.push(ctx);
+                          var resume = function () {
+                            if (ctx.state === 'suspended') ctx.resume().catch(function() {});
+                          };
+                          resume();
+                          ['touchstart', 'touchend', 'mousedown', 'mouseup', 'click'].forEach(function (ev) {
+                            document.addEventListener(ev, resume, true);
+                          });
+                          return ctx;
+                        }
+                        PatchedAudioContext.prototype = Ctx.prototype;
+                        return PatchedAudioContext;
+                      }
+                      if (window.AudioContext) window.AudioContext = wrap(window.AudioContext);
+                      if (window.webkitAudioContext) window.webkitAudioContext = wrap(window.webkitAudioContext);
+                    })();
+
+                    function isUITarget(target) {
+                      if (!target || !target.closest) return false;
+                      return !!(target.closest('#maxpool-fab') || target.closest('#maxpool-panel'));
+                    }
+
+                    function isElementVisible(el) {
+                      if (!el) return false;
+                      var style = window.getComputedStyle(el);
+                      if (style.display === 'none' || style.visibility === 'hidden') return false;
+                      if (parseFloat(style.opacity || '1') <= 0.05) return false;
+                      var rect = el.getBoundingClientRect();
+                      return rect.width > 0 && rect.height > 0;
+                    }
+
+                    function gameTarget() {
+                      return document.querySelector('#unity-canvas') ||
+                             document.querySelector('canvas') ||
+                             document.body ||
+                             document.documentElement;
+                    }
+
+                    function elementAt(x, y) {
+                      var el = document.elementFromPoint(x, y);
+                      if (!el || isUITarget(el) || el.id === 'maxpool-unglitch-overlay') {
+                        return gameTarget();
+                      }
+                      return el;
+                    }
+
+                    function unlockAudio() {
+                      try {
+                        for (var i = 0; i < audioContexts.length; i++) {
+                          var ctx = audioContexts[i];
+                          if (ctx.state === 'suspended') ctx.resume().catch(function() {});
+                          try {
+                            var buffer = ctx.createBuffer(1, 1, 22050);
+                            var source = ctx.createBufferSource();
+                            source.buffer = buffer;
+                            source.connect(ctx.destination);
+                            source.start(0);
+                          } catch (e0) {}
+                        }
+                      } catch (e1) {}
+                      try {
+                        var medias = document.querySelectorAll('audio,video');
+                        for (var j = 0; j < medias.length; j++) {
+                          medias[j].muted = false;
+                          medias[j].volume = 1;
+                          var p = medias[j].play();
+                          if (p && p.catch) p.catch(function() {});
+                        }
+                      } catch (e2) {}
+                      try {
+                        if (typeof WebAudio !== 'undefined' && WebAudio.audioContext) {
+                          WebAudio.audioContext.resume();
+                        }
+                      } catch (e3) {}
+                    }
+
+                    function enableBridgeSoon() {
+                      if (bridgeOn) return;
+                      unlockAudio();
+                      if (bridgeTimer) clearTimeout(bridgeTimer);
+                      bridgeTimer = setTimeout(function () {
+                        bridgeOn = true;
+                        unlockAudio();
+                      }, 50);
+                    }
+
+                    function setShift(on) {
+                      if (on && !shiftDown) {
+                        shiftDown = true;
+                        dispatchKey('keydown', 'Shift', 'ShiftLeft');
+                      } else if (!on && shiftDown) {
+                        shiftDown = false;
+                        dispatchKey('keyup', 'Shift', 'ShiftLeft');
+                      }
+                      var btn = document.getElementById('maxpool-effect');
+                      if (btn) btn.style.background = shiftDown ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.38)';
+                    }
+
+                    function dispatchKey(type, key, code) {
+                      var evt = new KeyboardEvent(type, {
+                        bubbles: true, cancelable: true, key: key, code: code,
+                        keyCode: key === 'Shift' ? 16 : 0, which: key === 'Shift' ? 16 : 0,
+                        shiftKey: key === 'Shift'
+                      });
+                      gameTarget().dispatchEvent(evt);
+                      document.dispatchEvent(evt);
+                      window.dispatchEvent(evt);
+                    }
+
+                    function dispatchAll(type, x, y, buttons, shiftKey, explicitTarget) {
+                      var target = explicitTarget || gameTarget();
+                      var button = buttons === 2 ? 2 : 0;
+                      var opts = {
+                        bubbles: true, cancelable: true, view: window,
+                        clientX: x, clientY: y, screenX: x, screenY: y,
+                        button: button, buttons: buttons, which: buttons === 2 ? 3 : 1,
+                        shiftKey: !!shiftKey, detail: type === 'click' ? 1 : 0
+                      };
+                      target.dispatchEvent(new MouseEvent(type, opts));
+                      var pt = type;
+                      if (type === 'mousedown') pt = 'pointerdown';
+                      else if (type === 'mouseup') pt = 'pointerup';
+                      else if (type === 'mousemove') pt = 'pointermove';
+                      try {
+                        target.dispatchEvent(new PointerEvent(pt, {
+                          bubbles: true, cancelable: true, view: window,
+                          clientX: x, clientY: y, screenX: x, screenY: y,
+                          button: button, buttons: buttons, pointerId: 1,
+                          pointerType: 'mouse', isPrimary: true, width: 1, height: 1,
+                          pressure: buttons > 0 ? 0.5 : 0, shiftKey: !!shiftKey
+                        }));
+                      } catch (e) {}
+                    }
+
+                    function syncCursor(x, y) {
+                      virtualX = Math.max(0, Math.min(window.innerWidth - 1, x));
+                      virtualY = Math.max(0, Math.min(window.innerHeight - 1, y));
+                      var cursor = document.getElementById('maxpool-cursor');
+                      if (cursor) cursor.style.transform = 'translate3d(' + virtualX + 'px,' + virtualY + 'px,0)';
+                    }
+
+                    function updateCursorPosition(x, y) {
+                      syncCursor(x, y);
+                      dispatchAll('mousemove', virtualX, virtualY, leftDown ? 1 : 0, shiftDown, gameTarget());
+                    }
+
+                    function resetPointerState() {
+                      if (leftDown) {
+                        leftDown = false;
+                        dispatchAll('mouseup', lastX || virtualX, lastY || virtualY, 0, false, gameTarget());
+                      }
+                      setShift(false);
+                      primaryId = null;
+                      secondaryId = null;
+                      trackpadFingerId = null;
+                      trackpadEffectId = null;
+                    }
+
+                    function blockTrustedMouse(e) {
+                      if (!bridgeOn) return;
+                      if (isUITarget(e.target)) return;
+                      if (e.isTrusted) {
+                        e.stopImmediatePropagation();
+                        e.preventDefault();
+                      }
+                    }
+                    ['mousedown', 'mouseup', 'mousemove', 'click', 'pointerdown', 'pointerup', 'pointermove', 'contextmenu'].forEach(function (type) {
+                      document.addEventListener(type, blockTrustedMouse, true);
+                    });
+
+                    function onPossibleStart(e) {
+                      if (bridgeOn) return;
+                      if (!e.isTrusted) return;
+                      if (isUITarget(e.target)) return;
+                      enableBridgeSoon();
+                    }
+                    document.addEventListener('mouseup', onPossibleStart, true);
+                    document.addEventListener('pointerup', onPossibleStart, true);
+                    document.addEventListener('click', onPossibleStart, true);
+
+                    function onTouchStart(e) {
+                      unlockAudio();
+                      if (isUITarget(e.target)) return;
+                      if (!bridgeOn) return;
+                      if (Date.now() < swallowUntil) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.preventDefault();
+                      for (var i = 0; i < e.changedTouches.length; i++) {
+                        var t = e.changedTouches[i];
+                        if (primaryId === null) {
+                          primaryId = t.identifier;
+                          lastX = t.clientX;
+                          lastY = t.clientY;
+                          leftDown = true;
+                          syncCursor(lastX, lastY);
+                          dispatchAll('mousemove', lastX, lastY, 0, shiftDown, gameTarget());
+                          dispatchAll('mousedown', lastX, lastY, 1, shiftDown, gameTarget());
+                        } else if (secondaryId === null && t.identifier !== primaryId) {
+                          secondaryId = t.identifier;
+                          setShift(true);
+                          dispatchAll('mousemove', lastX, lastY, 1, true, gameTarget());
+                        }
+                      }
+                    }
+
+                    function onTouchMove(e) {
+                      if (isUITarget(e.target) && primaryId === null) return;
+                      if (!bridgeOn) return;
+                      if (Date.now() < swallowUntil) {
+                        e.preventDefault();
+                        return;
+                      }
+                      if (primaryId === null) return;
+                      e.preventDefault();
+                      for (var i = 0; i < e.changedTouches.length; i++) {
+                        var t = e.changedTouches[i];
+                        if (t.identifier === primaryId) {
+                          lastX = t.clientX;
+                          lastY = t.clientY;
+                          syncCursor(lastX, lastY);
+                          dispatchAll('mousemove', lastX, lastY, leftDown ? 1 : 0, shiftDown, gameTarget());
+                        } else if (t.identifier === secondaryId) {
+                          dispatchAll('mousemove', lastX, lastY, leftDown ? 1 : 0, true, gameTarget());
+                        }
+                      }
+                    }
+
+                    function onTouchEnd(e) {
+                      unlockAudio();
+                      if (isUITarget(e.target) && primaryId === null && secondaryId === null) {
+                        if (!bridgeOn) enableBridgeSoon();
+                        return;
+                      }
+                      if (!bridgeOn) {
+                        enableBridgeSoon();
+                        return;
+                      }
+                      if (Date.now() < swallowUntil) {
+                        e.preventDefault();
+                        return;
+                      }
+                      if (primaryId === null && secondaryId === null) return;
+                      e.preventDefault();
+                      for (var i = 0; i < e.changedTouches.length; i++) {
+                        var t = e.changedTouches[i];
+                        if (t.identifier === secondaryId) {
+                          secondaryId = null;
+                          setShift(false);
+                          dispatchAll('mousemove', lastX, lastY, leftDown ? 1 : 0, false, gameTarget());
+                        } else if (t.identifier === primaryId) {
+                          if (leftDown) {
+                            leftDown = false;
+                            dispatchAll('mouseup', lastX, lastY, 0, shiftDown, gameTarget());
+                          }
+                          primaryId = null;
+                          if (secondaryId !== null) {
+                            secondaryId = null;
+                            setShift(false);
+                          }
+                        }
+                      }
+                    }
+
+                    document.addEventListener('touchstart', onTouchStart, { passive: false, capture: true });
+                    document.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+                    document.addEventListener('touchend', onTouchEnd, { passive: false, capture: true });
+                    document.addEventListener('touchcancel', onTouchEnd, { passive: false, capture: true });
+
+                    function createUI() {
+                      if (window !== window.top) return;
+
+                      var cursor = document.createElement('div');
+                      cursor.id = 'maxpool-cursor';
+                      cursor.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" style="filter:drop-shadow(1px 1px 1px rgba(0,0,0,0.6))"><path d="M4 0 L4 18 L8.5 13.5 L11.5 20 L14 19 L11 12.5 L17 12.5 Z" fill="white" stroke="black" stroke-width="1.2"/></svg>';
+                      cursor.style.cssText = 'position:fixed;top:0;left:0;width:24px;height:24px;pointer-events:none;z-index:2147483646;transform:translate3d(' + virtualX + 'px,' + virtualY + 'px,0);display:none;';
+                      document.documentElement.appendChild(cursor);
+
+                      var fab = document.createElement('div');
+                      fab.id = 'maxpool-fab';
+                      fab.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="white"><path d="M13 1.07V9h7c0-4.08-3.05-7.44-7-7.93zM4 15c0 4.42 3.58 8 8 8s8-3.58 8-8v-4H4v4zm7-13.93C7.05 1.56 4 4.92 4 9h7V1.07z"/></svg>';
+                      fab.style.cssText = 'position:fixed;right:12px;top:50%;transform:translateY(-50%);width:52px;height:52px;background:rgba(20,20,30,0.78);border:1.5px solid rgba(255,255,255,0.22);border-radius:50%;display:flex;align-items:center;justify-content:center;z-index:2147483645;touch-action:manipulation;';
+                      fab.addEventListener('touchstart', function (e) {
+                        unlockAudio();
+                        e.preventDefault();
+                        e.stopPropagation();
+                        bridgeOn = true;
+                        openPanel();
+                      }, { passive: false });
+                      document.documentElement.appendChild(fab);
+
+                      var panel = document.createElement('div');
+                      panel.id = 'maxpool-panel';
+                      panel.innerHTML = '' +
+                        '<div style="display:flex;justify-content:flex-end;margin-bottom:12px;">' +
+                        '<div id="maxpool-close" style="width:32px;height:32px;border-radius:50%;background:rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:18px;color:white;">×</div></div>' +
+                        '<div id="maxpool-trackpad" style="width:100%;height:200px;background:rgba(0,0,0,0.32);border:1px solid rgba(255,255,255,0.15);border-radius:16px;margin-bottom:16px;touch-action:none;position:relative;">' +
+                        '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.25);font-size:13px;pointer-events:none;text-align:center;">Desliza para mover<br>2do dedo = efecto</div></div>' +
+                        '<div style="display:flex;gap:10px;margin-bottom:10px;">' +
+                        '<div id="maxpool-lmb" style="flex:1;height:48px;border-radius:12px;background:rgba(0,0,0,0.38);border:1px solid rgba(255,255,255,0.15);display:flex;align-items:center;justify-content:center;color:white;font-size:14px;">Click Izq</div>' +
+                        '<div id="maxpool-rmb" style="flex:1;height:48px;border-radius:12px;background:rgba(0,0,0,0.38);border:1px solid rgba(255,255,255,0.15);display:flex;align-items:center;justify-content:center;color:white;font-size:14px;">Click Der</div></div>' +
+                        '<div id="maxpool-effect" style="width:100%;height:48px;border-radius:12px;background:rgba(0,0,0,0.38);border:1px solid rgba(255,255,255,0.15);display:flex;align-items:center;justify-content:center;color:white;font-size:14px;">Efecto (mantener)</div>';
+                      panel.style.cssText = 'position:fixed;top:0;right:0;width:260px;height:100%;z-index:2147483647;padding:18px 16px;box-sizing:border-box;transform:translateX(100%);transition:transform 0.28s ease;pointer-events:none;';
+                      document.documentElement.appendChild(panel);
+
+                      document.getElementById('maxpool-close').addEventListener('touchend', function (e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closePanel();
+                      }, { passive: false });
+
+                      var trackpad = document.getElementById('maxpool-trackpad');
+                      trackpad.addEventListener('touchstart', function (e) {
+                        unlockAudio();
+                        bridgeOn = true;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        for (var i = 0; i < e.changedTouches.length; i++) {
+                          var t = e.changedTouches[i];
+                          if (trackpadFingerId === null) {
+                            trackpadFingerId = t.identifier;
+                            trackpadLastX = t.clientX;
+                            trackpadLastY = t.clientY;
+                          } else if (trackpadEffectId === null && t.identifier !== trackpadFingerId) {
+                            trackpadEffectId = t.identifier;
+                            setShift(true);
+                            dispatchAll('mousemove', virtualX, virtualY, leftDown ? 1 : 0, true, gameTarget());
+                          }
+                        }
+                      }, { passive: false });
+                      trackpad.addEventListener('touchmove', function (e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        for (var i = 0; i < e.changedTouches.length; i++) {
+                          var t = e.changedTouches[i];
+                          if (t.identifier === trackpadFingerId) {
+                            var dx = (t.clientX - trackpadLastX) * SENSITIVITY;
+                            var dy = (t.clientY - trackpadLastY) * SENSITIVITY;
+                            trackpadLastX = t.clientX;
+                            trackpadLastY = t.clientY;
+                            updateCursorPosition(virtualX + dx, virtualY + dy);
+                          }
+                        }
+                      }, { passive: false });
+                      function endTrackpad(e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        for (var i = 0; i < e.changedTouches.length; i++) {
+                          var t = e.changedTouches[i];
+                          if (t.identifier === trackpadEffectId) {
+                            trackpadEffectId = null;
+                            setShift(false);
+                            dispatchAll('mousemove', virtualX, virtualY, leftDown ? 1 : 0, false, gameTarget());
+                          } else if (t.identifier === trackpadFingerId) {
+                            trackpadFingerId = null;
+                            if (trackpadEffectId !== null) {
+                              trackpadEffectId = null;
+                              setShift(false);
+                            }
+                          }
+                        }
+                      }
+                      trackpad.addEventListener('touchend', endTrackpad, { passive: false });
+                      trackpad.addEventListener('touchcancel', endTrackpad, { passive: false });
+
+                      function setupButton(id, isRight) {
+                        var btn = document.getElementById(id);
+                        var pressed = false;
+                        btn.addEventListener('touchstart', function (e) {
+                          unlockAudio();
+                          bridgeOn = true;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          pressed = true;
+                          btn.style.background = 'rgba(255,255,255,0.22)';
+                          leftDown = !isRight;
+                          dispatchAll('mousedown', virtualX, virtualY, isRight ? 2 : 1, shiftDown, gameTarget());
+                        }, { passive: false });
+                        btn.addEventListener('touchend', function (e) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (!pressed) return;
+                          pressed = false;
+                          btn.style.background = 'rgba(0,0,0,0.38)';
+                          leftDown = false;
+                          dispatchAll('mouseup', virtualX, virtualY, 0, shiftDown, gameTarget());
+                        }, { passive: false });
+                      }
+                      setupButton('maxpool-lmb', false);
+                      setupButton('maxpool-rmb', true);
+
+                      var effectBtn = document.getElementById('maxpool-effect');
+                      effectBtn.addEventListener('touchstart', function (e) {
+                        unlockAudio();
+                        bridgeOn = true;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShift(true);
+                        dispatchAll('mousemove', virtualX, virtualY, leftDown ? 1 : 0, true, gameTarget());
+                      }, { passive: false });
+                      effectBtn.addEventListener('touchend', function (e) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShift(false);
+                        dispatchAll('mousemove', virtualX, virtualY, leftDown ? 1 : 0, false, gameTarget());
+                      }, { passive: false });
+
+                      var style = document.createElement('style');
+                      style.textContent = 'html,body,canvas{touch-action:none!important;overscroll-behavior:none;}';
+                      document.documentElement.appendChild(style);
+
+                      // ===================== OVERLAY DE ESPERA =====================
+                      function showUnglitchOverlay() {
+                        if (document.getElementById('maxpool-unglitch-overlay')) return;
+                        var overlay = document.createElement('div');
+                        overlay.id = 'maxpool-unglitch-overlay';
+                        overlay.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;text-align:center;padding:0 30px;color:white;"><div style="font-size:64px;line-height:1;margin-bottom:12px;text-shadow:0 2px 8px rgba(0,0,0,0.8);">&#xF8FF;</div><div style="font-size:28px;font-weight:bold;line-height:1.3;transform:translateY(-16px);-webkit-text-stroke:2px #000;paint-order:stroke fill;text-shadow:0 2px 6px rgba(0,0,0,0.85);">Please wait,<br>unglitching in progress...</div></div>';
+                        overlay.style.cssText = 'position:fixed;inset:0;background:transparent;z-index:2147483644;display:flex;align-items:center;justify-content:center;pointer-events:none;';
+                        document.documentElement.appendChild(overlay);
+                      }
+
+                      function hideUnglitchOverlay() {
+                        var overlay = document.getElementById('maxpool-unglitch-overlay');
+                        if (overlay) overlay.remove();
+                      }
+
+                      // ===================== AUTO DEBUG SEQUENCE =====================
+                      function fireSyntheticTouch(el, type) {
+                        if (!el) return;
+                        var rect = el.getBoundingClientRect();
+                        var x = rect.left + rect.width / 2;
+                        var y = rect.top + rect.height / 2;
+                        var touchObj = new Touch({
+                          identifier: Date.now() + Math.random(),
+                          target: el,
+                          clientX: x,
+                          clientY: y,
+                          pageX: x,
+                          pageY: y,
+                          screenX: x,
+                          screenY: y,
+                          radiusX: 11,
+                          radiusY: 11,
+                          rotationAngle: 0,
+                          force: 0.7
+                        });
+                        var touchEvent = new TouchEvent(type, {
+                          bubbles: true,
+                          cancelable: true,
+                          view: window,
+                          touches: type === 'touchend' || type === 'touchcancel' ? [] : [touchObj],
+                          targetTouches: type === 'touchend' || type === 'touchcancel' ? [] : [touchObj],
+                          changedTouches: [touchObj]
+                        });
+                        el.dispatchEvent(touchEvent);
+                      }
+
+                      function getElementLabel(el) {
+                        if (!el) return '';
+                        var raw = el.tagName === 'INPUT' ? (el.value || '') : (el.textContent || '');
+                        return raw.replace(/\\s+/g, ' ').trim();
+                      }
+
+                      function isPlayOnlyElement(el) {
+                        if (!el) return false;
+                        var target = el.closest ? (el.closest('button, a, [role="button"], input') || el) : el;
+                        var text = getElementLabel(target);
+                        if (!text || /guest/i.test(text)) return false;
+                        return /^(play|play\\s+now|jugar)$/i.test(text);
+                      }
+
+                      function hasVisiblePlayOnlyButton() {
+                        var candidates = document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"], div, span');
+                        for (var i = 0; i < candidates.length; i++) {
+                          var el = candidates[i];
+                          if (isUITarget(el) || el.id === 'maxpool-unglitch-overlay') continue;
+                          if (!isElementVisible(el)) continue;
+                          var text = getElementLabel(el);
+                          if (!text || /guest/i.test(text)) continue;
+                          if (/^(play|play\\s+now|jugar)$/i.test(text)) return true;
+                        }
+                        return false;
+                      }
+
+                      function findPlayAsGuestButton() {
+                        var candidates = document.querySelectorAll('button, a, [role="button"], input[type="button"], input[type="submit"], div, span');
+                        var best = null;
+                        var bestPriority = -1;
+                        var bestLen = Infinity;
+
+                        for (var i = 0; i < candidates.length; i++) {
+                          var el = candidates[i];
+                          if (isUITarget(el) || el.id === 'maxpool-unglitch-overlay') continue;
+                          if (!isElementVisible(el)) continue;
+                          var text = getElementLabel(el);
+                          if (!/play\\s*as\\s*guest/i.test(text) || text.length > 40) continue;
+
+                          var tag = el.tagName;
+                          var isInteractive = tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || el.getAttribute('role') === 'button';
+                          var priority = isInteractive ? 2 : 1;
+
+                          if (priority > bestPriority || (priority === bestPriority && text.length < bestLen)) {
+                            best = el;
+                            bestPriority = priority;
+                            bestLen = text.length;
+                          }
+                        }
+                        return best;
+                      }
+
+                      function clickElementCenter(el, callback) {
+                        if (!el) {
+                          if (callback) callback();
+                          return;
+                        }
+                        var rect = el.getBoundingClientRect();
+                        var x = rect.left + rect.width / 2;
+                        var y = rect.top + rect.height / 2;
+                        bridgeOn = true;
+                        unlockAudio();
+                        syncCursor(x, y);
+                        dispatchAll('mousemove', x, y, 0, false, el);
+                        dispatchAll('mousedown', x, y, 1, false, el);
+                        setTimeout(function () {
+                          dispatchAll('mouseup', x, y, 0, false, el);
+                          dispatchAll('click', x, y, 0, false, el);
+                          if (callback) callback();
+                        }, 80);
+                      }
+
+                      // Click ÚNICO en "Play as guest": si existe en el DOM no ejecuta el sweep vertical
+                      function doGuestClickOnce(callback) {
+                        if (guestClickDone) {
+                          if (callback) callback();
+                          return;
+                        }
+                        guestClickDone = true;
+
+                        var guestBtn = findPlayAsGuestButton();
+                        if (guestBtn) {
+                          console.log('[MaxPool] Botón DOM "Play as guest" detectado. Click único.');
+                          clickElementCenter(guestBtn, callback);
+                          return;
+                        }
+
+                        runSweepPoints(callback);
+                      }
+
+                      function runSweepPoints(callback) {
+                        var cx = window.innerWidth / 2;
+                        var startY = window.innerHeight * 0.25;
+                        var endY   = window.innerHeight * 0.78;
+                        var steps  = 11;
+                        var holdMs = 80;
+                        var delay  = 90;
+
+                        bridgeOn = true;
+                        unlockAudio();
+
+                        var i = 0;
+                        function next() {
+                          if (i >= steps) {
+                            if (callback) callback();
+                            return;
+                          }
+                          if (hasVisiblePlayOnlyButton()) {
+                            console.log('[MaxPool] Botón PLAY detectado; se detiene el sweep para no iniciar partida.');
+                            if (callback) callback();
+                            return;
+                          }
+                          var y = startY + (endY - startY) * (i / (steps - 1));
+                          var target = elementAt(cx, y);
+                          if (isPlayOnlyElement(target)) {
+                            i++;
+                            setTimeout(next, delay);
+                            return;
+                          }
+                          syncCursor(cx, y);
+                          dispatchAll('mousemove', cx, y, 0, false, target);
+                          dispatchAll('mousedown', cx, y, 1, false, target);
+                          setTimeout(function () {
+                            dispatchAll('mouseup', cx, y, 0, false, target);
+                            dispatchAll('click', cx, y, 0, false, target);
+                            i++;
+                            setTimeout(next, delay);
+                          }, holdMs);
+                        }
+                        next();
+                      }
+
+                      function openPanelLikeHuman(callback) {
+                        var fabEl = document.getElementById('maxpool-fab');
+                        if (!fabEl) {
+                          openPanel();
+                          if (callback) callback();
+                          return;
+                        }
+                        fireSyntheticTouch(fabEl, 'touchstart');
+                        setTimeout(function () {
+                          fireSyntheticTouch(fabEl, 'touchend');
+                          setTimeout(function () {
+                            if (!panelOpen) openPanel();
+                            if (callback) callback();
+                          }, 120);
+                        }, 80);
+                      }
+
+                      function doTwoRightClicks(callback) {
+                        var rmb = document.getElementById('maxpool-rmb');
+                        if (!rmb) {
+                          if (callback) callback();
+                          return;
+                        }
+                        function oneRightClick(done) {
+                          fireSyntheticTouch(rmb, 'touchstart');
+                          setTimeout(function () {
+                            fireSyntheticTouch(rmb, 'touchend');
+                            if (done) done();
+                          }, 90);
+                        }
+                        oneRightClick(function () {
+                          setTimeout(function () {
+                            oneRightClick(function () {
+                              if (callback) callback();
+                            });
+                          }, 220);
+                        });
+                      }
+
+                      function closePanelLikeHuman(callback) {
+                        var closeBtn = document.getElementById('maxpool-close');
+                        if (closeBtn) {
+                          fireSyntheticTouch(closeBtn, 'touchstart');
+                          setTimeout(function () {
+                            fireSyntheticTouch(closeBtn, 'touchend');
+                            setTimeout(function () {
+                              if (panelOpen) closePanel();
+                              if (callback) callback();
+                            }, 120);
+                          }, 80);
+                        } else {
+                          closePanel();
+                          if (callback) callback();
+                        }
+                      }
+
+                      // Ciclo de desbug sin volver a hacer click izquierdo en el juego
+                      function runUnglitchPanelCycle(done) {
+                        openPanelLikeHuman(function () {
+                          setTimeout(function () {
+                            doTwoRightClicks(function () {
+                              setTimeout(function () {
+                                closePanelLikeHuman(function () {
+                                  if (done) done();
+                                });
+                              }, 250);
+                            });
+                          }, 350);
+                        });
+                      }
+
+                      function isLoadingOverlayVisible() {
+                        var loaders = document.querySelectorAll('#unity-loading-bar, .unity-loading-bar, #loading-bar, #loading, .loading-screen');
+                        for (var i = 0; i < loaders.length; i++) {
+                          if (isElementVisible(loaders[i])) return true;
+                        }
+                        return false;
+                      }
+
+                      function waitForGameReady(callback) {
+                        var startedAt = Date.now();
+                        var stableHits = 0;
+
+                        var poll = setInterval(function () {
+                          var elapsed = Date.now() - startedAt;
+                          var guestBtn = findPlayAsGuestButton();
+
+                          if (guestBtn) {
+                            clearInterval(poll);
+                            callback(true);
+                            return;
+                          }
+
+                          var canvas = document.querySelector('#unity-canvas') || document.querySelector('canvas');
+                          var canvasReady = false;
+                          if (canvas && isElementVisible(canvas)) {
+                            var r = canvas.getBoundingClientRect();
+                            canvasReady = r.width > 100 && r.height > 100;
+                          }
+
+                          var loadingActive = isLoadingOverlayVisible();
+                          var landscapeReady = window.innerWidth >= window.innerHeight || elapsed > 2500;
+
+                          if (canvasReady && !loadingActive && landscapeReady) {
+                            stableHits++;
+                          } else {
+                            stableHits = 0;
+                          }
+
+                          if (stableHits >= 2 || elapsed >= MAX_READY_WAIT_MS) {
+                            clearInterval(poll);
+                            callback(false);
+                          }
+                        }, 150);
+                      }
+
+                      function startAutoSequence() {
+                        if (autoSequenceDone) return;
+                        autoSequenceDone = true;
+
+                        showUnglitchOverlay();
+                        console.log('[MaxPool] Iniciando click único en Guest + desbug de panel...');
+
+                        doGuestClickOnce(function () {
+                          setTimeout(function () {
+                            runUnglitchPanelCycle(function () {
+                              setTimeout(function () {
+                                runUnglitchPanelCycle(function () {
+                                  hideUnglitchOverlay();
+                                  console.log('[MaxPool] Secuencia de desbug terminada.');
+                                });
+                              }, 700);
+                            });
+                          }, 700);
+                        });
+                      }
+
+                      // Detección inmediata sin esperar window.load ni los 6.5s anteriores
+                      waitForGameReady(function (foundGuestBtn) {
+                        var waitMs = foundGuestBtn ? GUEST_BTN_DELAY_MS : START_DELAY_MS;
+                        console.log('[MaxPool] App lista (guestDOM=' + foundGuestBtn + '); iniciando en ' + waitMs + 'ms...');
+                        setTimeout(startAutoSequence, waitMs);
+                      });
+                    }
+
+                    function openPanel() {
+                      resetPointerState();
+                      panelOpen = true;
+                      swallowUntil = 0;
+                      bridgeOn = true;
+                      var panel = document.getElementById('maxpool-panel');
+                      var cursor = document.getElementById('maxpool-cursor');
+                      var fab = document.getElementById('maxpool-fab');
+                      if (panel) { panel.style.pointerEvents = 'auto'; panel.style.transform = 'translateX(0)'; }
+                      if (cursor) cursor.style.display = 'block';
+                      if (fab) fab.style.opacity = '0.35';
+                      updateCursorPosition(virtualX, virtualY);
+                    }
+
+                    function closePanel() {
+                      resetPointerState();
+                      panelOpen = false;
+                      swallowUntil = Date.now() + 400;
+                      var panel = document.getElementById('maxpool-panel');
+                      var cursor = document.getElementById('maxpool-cursor');
+                      var fab = document.getElementById('maxpool-fab');
+                      if (panel) { panel.style.transform = 'translateX(100%)'; panel.style.pointerEvents = 'none'; }
+                      if (cursor) cursor.style.display = 'none';
+                      if (fab) fab.style.opacity = '1';
+                    }
+
+                    if (document.readyState === 'loading') {
+                      document.addEventListener('DOMContentLoaded', createUI);
+                    } else {
+                      createUI();
+                    }
+                  })();
+                  """
+
+                  let userScript = WKUserScript(source: desktopSpoofJS, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+                  config.userContentController.addUserScript(userScript)
+
+                  let webView = WKWebView(frame: .zero, configuration: config)
+                  webView.customUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+                  webView.scrollView.isScrollEnabled = false
+                  webView.scrollView.bounces = false
+                  webView.scrollView.delaysContentTouches = false
+                  webView.scrollView.canCancelContentTouches = false
+                  webView.scrollView.contentInsetAdjustmentBehavior = .never
+                  webView.scrollView.showsVerticalScrollIndicator = false
+                  webView.scrollView.showsHorizontalScrollIndicator = false
+                  webView.scrollView.panGestureRecognizer.isEnabled = false
+                  webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+
+                  webView.isOpaque = false
+                  webView.backgroundColor = .black
+                  webView.allowsBackForwardNavigationGestures = false
+                  webView.load(URLRequest(url: url))
+                  return webView
+              }
+
+              func updateUIView(_ uiView: WKWebView, context: Context) {}
+          }
+          EOF
+
+      - name: Compilar binario iOS y empaquetar IPA sin firmar
+        run: |
+          APP_NAME="MaxPool"
+          BUNDLE_ID="com.maxpool.desktop.ios"
+          PAYLOAD_DIR="Payload/${APP_NAME}.app"
+          mkdir -p "$PAYLOAD_DIR"
+          cp -r web "$PAYLOAD_DIR/"
+
+          if [ -f "icon.png" ]; then
+            sips -z 120 120 icon.png --out "${PAYLOAD_DIR}/AppIcon60x60@2x.png" >/dev/null
+            sips -z 180 180 icon.png --out "${PAYLOAD_DIR}/AppIcon60x60@3x.png" >/dev/null
+            sips -z 120 120 icon.png --out "${PAYLOAD_DIR}/icon.png" >/dev/null
+            sips -z 180 180 icon.png --out "${PAYLOAD_DIR}/icon@3x.png" >/dev/null
+            cp icon.png "${PAYLOAD_DIR}/AppIcon.png"
+          fi
+
+          cat << EOF > "${PAYLOAD_DIR}/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key>
+              <string>${APP_NAME}</string>
+              <key>CFBundleIdentifier</key>
+              <string>${BUNDLE_ID}</string>
+              <key>CFBundleName</key>
+              <string>${APP_NAME}</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0</string>
+              <key>CFBundleVersion</key>
+              <string>1</string>
+              <key>LSRequiresIPhoneOS</key>
+              <true/>
+              <key>UIStatusBarHidden</key>
+              <true/>
+              <key>UIViewControllerBasedStatusBarAppearance</key>
+              <false/>
+              <key>UIRequiresFullScreen</key>
+              <true/>
+              <key>UISupportedInterfaceOrientations</key>
+              <array>
+                  <string>UIInterfaceOrientationLandscapeLeft</string>
+                  <string>UIInterfaceOrientationLandscapeRight</string>
+              </array>
+              <key>UISupportedInterfaceOrientations~ipad</key>
+              <array>
+                  <string>UIInterfaceOrientationLandscapeLeft</string>
+                  <string>UIInterfaceOrientationLandscapeRight</string>
+              </array>
+              <key>NSAppTransportSecurity</key>
+              <dict>
+                  <key>NSAllowsArbitraryLoads</key>
+                  <true/>
+                  <key>NSAllowsLocalNetworking</key>
+                  <true/>
+              </dict>
+              <key>UIBackgroundModes</key>
+              <array>
+                  <string>audio</string>
+              </array>
+              <key>CFBundleIcons</key>
+              <dict>
+                  <key>CFBundlePrimaryIcon</key>
+                  <dict>
+                      <key>CFBundleIconFiles</key>
+                      <array>
+                          <string>AppIcon60x60</string>
+                          <string>AppIcon</string>
+                          <string>icon</string>
+                      </array>
+                      <key>CFBundleIconName</key>
+                      <string>AppIcon</string>
+                  </dict>
+              </dict>
+              <key>CFBundleIconFiles</key>
+              <array>
+                  <string>AppIcon60x60</string>
+                  <string>AppIcon</string>
+                  <string>icon</string>
+              </array>
+          </dict>
+          </plist>
+          EOF
+
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          swiftc -parse-as-library \
+            -target arm64-apple-ios15.0 \
+            -sdk "$SDK_PATH" \
+            -framework AVFoundation \
+            -O \
+            AppBuild/Sources/App.swift \
+            -o "${PAYLOAD_DIR}/${APP_NAME}"
+
+          zip -r "${APP_NAME}.ipa" Payload
+
+      - name: Subir IPA generado como Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaxPool-IPA
+          path: MaxPool.ipa
