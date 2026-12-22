@@ -6,7 +6,7 @@ const guestProfile = require('./guest-profile.js')
 const botProfile = require('./bot-profile.js')
 
 const root = __dirname
-const port = Number(process.env.PORT) || 3000
+const port = Number(process.env.PORT) || 8000
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

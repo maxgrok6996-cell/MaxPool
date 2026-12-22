@@ -3,6 +3,7 @@
 
   var KEY_NORMAL = 'plp_usar_normal'
   var KEY_ACTIVE = 'plp_usar_active'
+  var TABLECLOTH_INTERIOR_SCALE = 0.95
   var texturesReady = false
   var toast = null
 
@@ -199,6 +200,7 @@
       playClick()
       try {
         plp.ctrl.setPrint(idx)
+        refreshGamePrint(plp, idx)
       } catch (error) {}
       showToast(store, 'MANTEL EQUIPADO')
     }
@@ -248,6 +250,225 @@
     }
   }
 
+  function getTableclothBounds(tablecloth) {
+    var parent = tablecloth && tablecloth.parent
+    if (!parent) return null
+    var children = parent.children || []
+    for (var i = 0; i < children.length; i++) {
+      var table = children[i]
+      if (table === tablecloth || table.name !== 'topTable' || !table.width || !table.height) continue
+      var texture = table.texture
+      var textureFrame = texture && texture.frame
+      var source = texture && texture.baseTexture && texture.baseTexture.source
+      if (!source || !textureFrame || !textureFrame.width || !textureFrame.height || textureFrame.rotated) return null
+
+      var frameX = textureFrame.x || 0
+      var frameY = textureFrame.y || 0
+      var frameSignature = [frameX, frameY, textureFrame.width, textureFrame.height].join(':')
+      var maskCanvas = table.__plpInteriorMaskCanvas
+      if (table.__plpInteriorMaskSource !== source || table.__plpInteriorMaskFrame !== frameSignature) {
+        if (!maskCanvas) {
+          maskCanvas = document.createElement('canvas')
+          table.__plpInteriorMaskCanvas = maskCanvas
+        }
+        maskCanvas.width = textureFrame.width
+        maskCanvas.height = textureFrame.height
+        var maskContext = maskCanvas.getContext('2d')
+        maskContext.clearRect(0, 0, maskCanvas.width, maskCanvas.height)
+        maskContext.drawImage(
+          source,
+          frameX,
+          frameY,
+          textureFrame.width,
+          textureFrame.height,
+          0,
+          0,
+          maskCanvas.width,
+          maskCanvas.height
+        )
+        var pixels = maskContext.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data
+        var minX = maskCanvas.width
+        var minY = maskCanvas.height
+        var maxX = -1
+        var maxY = -1
+        for (var y = 0; y < maskCanvas.height; y++) {
+          for (var x = 0; x < maskCanvas.width; x++) {
+            if (pixels[(y * maskCanvas.width + x) * 4 + 3] === 0) continue
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+          }
+        }
+        if (maxX < minX || maxY < minY) return null
+        table.__plpInteriorAlphaBounds = { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+        table.__plpInteriorMaskSource = source
+        table.__plpInteriorMaskFrame = frameSignature
+      }
+
+      var alphaBounds = table.__plpInteriorAlphaBounds
+      var scaleX = table.width / maskCanvas.width
+      var scaleY = table.height / maskCanvas.height
+      var tableX = table.x - (table.anchor ? table.anchor.x * table.width : 0)
+      var tableY = table.y - (table.anchor ? table.anchor.y * table.height : 0)
+      return {
+        x: tableX,
+        y: tableY,
+        width: table.width,
+        height: table.height,
+        maskImage: maskCanvas,
+        maskSource: source,
+        maskFrame: frameSignature,
+        maskRect: { x: tableX, y: tableY, width: table.width, height: table.height },
+        interiorRect: {
+          x: tableX + alphaBounds.x * scaleX,
+          y: tableY + alphaBounds.y * scaleY,
+          width: alphaBounds.width * scaleX,
+          height: alphaBounds.height * scaleY
+        }
+      }
+    }
+    return null
+  }
+
+  function fitTableclothToBands(tablecloth, frameName) {
+    var bounds = getTableclothBounds(tablecloth)
+    var game = tablecloth && tablecloth.game
+    var frameData = game && game.cache.getFrameData('pak_prints')
+    var frame = frameData && frameData.getFrameByName(frameName)
+    var atlas = game && game.cache.getImage('pak_prints')
+    if (!bounds || !frame || frame.rotated || !atlas || !tablecloth.anchor || !tablecloth.scale) return false
+
+    var sourceWidth = frame.sourceSizeW || frame.width
+    var sourceHeight = frame.sourceSizeH || frame.height
+    if (!sourceWidth || !sourceHeight) return false
+    var sourceCanvas = tablecloth.__plpPrintSourceCanvas
+    if (!sourceCanvas) {
+      sourceCanvas = document.createElement('canvas')
+      tablecloth.__plpPrintSourceCanvas = sourceCanvas
+    }
+    if (sourceCanvas.width !== sourceWidth || sourceCanvas.height !== sourceHeight) {
+      sourceCanvas.width = sourceWidth
+      sourceCanvas.height = sourceHeight
+    }
+    var sourceContext = sourceCanvas.getContext('2d')
+    sourceContext.clearRect(0, 0, sourceWidth, sourceHeight)
+    sourceContext.drawImage(
+      atlas,
+      frame.x,
+      frame.y,
+      frame.width,
+      frame.height,
+      frame.spriteSourceSizeX || 0,
+      frame.spriteSourceSizeY || 0,
+      frame.spriteSourceSizeW || frame.width,
+      frame.spriteSourceSizeH || frame.height
+    )
+
+    var availableWidth = bounds.interiorRect.width * TABLECLOTH_INTERIOR_SCALE
+    var availableHeight = bounds.interiorRect.height * TABLECLOTH_INTERIOR_SCALE
+    var fitScale = Math.min(availableWidth / sourceWidth, availableHeight / sourceHeight)
+    var printWidth = sourceWidth * fitScale
+    var printHeight = sourceHeight * fitScale
+    var printRect = {
+      x: bounds.interiorRect.x + (bounds.interiorRect.width - printWidth) * 0.5,
+      y: bounds.interiorRect.y + (bounds.interiorRect.height - printHeight) * 0.5,
+      width: printWidth,
+      height: printHeight
+    }
+
+    var bitmapWidth = Math.max(1, Math.round(bounds.width))
+    var bitmapHeight = Math.max(1, Math.round(bounds.height))
+    var bitmap = tablecloth.__plpMaskedBitmapData
+    if (!bitmap || bitmap.width !== bitmapWidth || bitmap.height !== bitmapHeight) {
+      if (bitmap && bitmap.destroy) bitmap.destroy()
+      bitmap = game.add.bitmapData(bitmapWidth, bitmapHeight)
+      tablecloth.__plpMaskedBitmapData = bitmap
+    }
+    bitmap.clear()
+    bitmap.alphaMask(sourceCanvas, bounds.maskImage, printRect, bounds.maskRect)
+    bitmap.render()
+
+    tablecloth.loadTexture(bitmap)
+    tablecloth.anchor.set(0.5, 0.5)
+    tablecloth.scale.set(1, 1)
+    tablecloth.x = bounds.x + bounds.width * 0.5
+    tablecloth.y = bounds.y + bounds.height * 0.5
+    tablecloth.__plpFittedFrame = frameName
+    tablecloth.__plpFittedMaskSource = bounds.maskSource
+    tablecloth.__plpFittedMaskFrame = bounds.maskFrame
+    tablecloth.__plpFittedScaleX = 1
+    tablecloth.__plpFittedScaleY = 1
+    return true
+  }
+
+  function isTableclothFitted(tablecloth, frameName) {
+    var bounds = getTableclothBounds(tablecloth)
+    var frame = tablecloth && tablecloth._frame
+    var bitmap = tablecloth && tablecloth.__plpMaskedBitmapData
+    if (!bounds || !frame || !bitmap || !tablecloth.anchor || !tablecloth.scale) return false
+    return tablecloth.visible &&
+      tablecloth.__plpFittedFrame === frameName &&
+      tablecloth.__plpFittedMaskSource === bounds.maskSource &&
+      tablecloth.__plpFittedMaskFrame === bounds.maskFrame &&
+      frame.name === 'bitmapData' &&
+      tablecloth.anchor.x === 0.5 &&
+      tablecloth.anchor.y === 0.5 &&
+      Math.abs(tablecloth.scale.x - 1) < 0.001 &&
+      Math.abs(tablecloth.scale.y - 1) < 0.001 &&
+      Math.abs(tablecloth.width - bounds.width) < 0.5 &&
+      Math.abs(tablecloth.height - bounds.height) < 0.5 &&
+      Math.abs(tablecloth.x - (bounds.x + bounds.width * 0.5)) < 0.5 &&
+      Math.abs(tablecloth.y - (bounds.y + bounds.height * 0.5)) < 0.5
+  }
+
+  function refreshBitmapAncestors(displayObject) {
+    var cachedAncestors = []
+    var parent = displayObject && displayObject.parent
+    while (parent) {
+      if (parent.cacheAsBitmap) {
+        parent.cacheAsBitmap = false
+        cachedAncestors.push(parent)
+      }
+      parent = parent.parent
+    }
+    for (var i = cachedAncestors.length - 1; i >= 0; i--) {
+      cachedAncestors[i].cacheAsBitmap = true
+    }
+  }
+
+  function refreshGamePrint(plp, printIndex) {
+    var screen = plp.ER && plp.ER.screenGame
+    var tablecloth = screen && screen.bg_prints
+    var frameName = screen && screen.printsNames && screen.printsNames[printIndex]
+    if (!tablecloth || !frameName || typeof tablecloth.loadTexture !== 'function') return
+
+    function updateTablecloth() {
+      try {
+        if (isTableclothFitted(tablecloth, frameName)) return
+        if (!fitTableclothToBands(tablecloth, frameName)) {
+          tablecloth.visible = false
+          return
+        }
+        tablecloth.visible = true
+        refreshBitmapAncestors(tablecloth)
+      } catch (error) {
+        tablecloth.visible = false
+      }
+    }
+
+    updateTablecloth()
+    var attempts = 0
+    function retryAfterRender() {
+      if (attempts++ >= 5 || !screen.screenGroup || !screen.screenGroup.visible) return
+      requestAnimationFrame(function () {
+        updateTablecloth()
+        retryAfterRender()
+      })
+    }
+    retryAfterRender()
+  }
+
   function openPrintsStore(ER) {
     var store = ER.screenStore
     if (!store || !ER.screenSwitcher_openOverlayScreen) return
@@ -283,6 +504,12 @@
     try {
       var plp = window.__PLP
       if (!plp || !plp.game || !plp.ER) return
+      var gameScreen = plp.ER.screenGame
+      var printIndex = plp.ctrl && plp.ctrl.getPrint ? plp.ctrl.getPrint() : -1
+      var frameName = gameScreen && gameScreen.printsNames && gameScreen.printsNames[printIndex]
+      if (gameScreen && gameScreen.bg_prints && gameScreen.screenGroup && gameScreen.screenGroup.visible && frameName && !isTableclothFitted(gameScreen.bg_prints, frameName)) {
+        refreshGamePrint(plp, printIndex)
+      }
       rewireGamePrintButtons(plp.ER)
       var store = plp.ER.screenStore
       var storeVisible = !!(store && store.screenGroup && store.screenGroup.visible && store.typeOpen === 'prints')

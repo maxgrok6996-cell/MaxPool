@@ -52,10 +52,11 @@
                 bottom: 0;
                 overflow: hidden;
                 touch-action: none;
-                background: url(/BG_Game.png) center center / cover no-repeat;
                 background-color: #071a3d;
             }
-            #swagWrapper canvas {
+            #swagWrapper canvas:not(#plp-audio-background) {
+                position: relative;
+                z-index: 1;
                 display: block;
                 touch-action: none;
                 image-rendering: auto;
@@ -157,6 +158,7 @@
 <script defer src="/guest-profile.js"></script>
 <script defer src="/bot-profile.js"></script>
 <script defer src="/local-session.js"></script>
+<script defer src="/plp-bg-shader.js"></script>
 <script defer src="/plp-extras.js"></script>
 <script defer src="/plp-shop.js"></script>
 <script defer src="/plp-cue.js"></script>
