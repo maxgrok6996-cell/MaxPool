@@ -3,7 +3,14 @@
 
   var KEY_NORMAL = 'plp_usar_normal'
   var KEY_ACTIVE = 'plp_usar_active'
-  var TABLECLOTH_INTERIOR_SCALE = 0.95
+  var TABLECLOTH_DETAIL_ASPECT_RATIO = 1.7
+  var TABLECLOTH_DETAIL_DENSITY_THRESHOLD = 0.2
+  var TABLECLOTH_DETAIL_MIN_COVERAGE = 0.8
+  var TABLECLOTH_SIDE_LIP_OVERLAP_RATIO = 0.3
+  var TABLECLOTH_CORNER_LIP_OVERLAP_RATIO = 0.3
+  var PRINT_DETAIL_SAMPLE_SIZE = 56
+  var PRINT_DETAIL_ALPHA_THRESHOLD = 16
+  var PRINT_DETAIL_COLOR_THRESHOLD = 18
   var texturesReady = false
   var toast = null
 
@@ -175,7 +182,7 @@
     btn.inputEnabled = true
     btn.alpha = 1
 
-    var label = game.add.text(0x30, 0xf9, 'USAR', {
+    var label = game.add.text(0x30, 0xf9, 'USE', {
       font: 'Tahoma',
       fontStyle: 'bold',
       fontSize: '27px',
@@ -228,7 +235,7 @@
     card.__plpUsarActive = active
     try {
       card.__plpUsar.loadTexture(active ? KEY_ACTIVE : KEY_NORMAL)
-      card.__plpUsarTxt.setText(active ? 'EN USO' : 'USAR')
+      card.__plpUsarTxt.setText(active ? 'IN USE' : 'USE')
       card.__plpUsarTxt.fill = active ? '#07300f' : '#3a1d00'
       card.__plpUsarTxt.setShadow(0, 2, active ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.45)', 0, false, true)
     } catch (error) {}
@@ -250,9 +257,155 @@
     }
   }
 
-  function getTableclothBounds(tablecloth) {
+  function getTableSurfaceGeometry(plp) {
+    var ee = plp && plp.EE
+    var points = ee && ee.tableBoundsPoints
+    var lineNames = ['top1', 'top2', 'bottom1', 'bottom2', 'left', 'right']
+    if (!points || !ee) return null
+
+    var profile = ee.currentLevel && ee.currentLevel.CFGProfile || {}
+    var tableWidthUnits = Number(profile.tableWidth)
+    var tableSpan = points.right.x1 - points.left.x1
+    var unitsToPixels = tableWidthUnits > 0 && tableSpan > 0 ? tableSpan / tableWidthUnits : null
+    var sideMouth = Number(profile.pocketSideMouth)
+    var cornerMouth = Number(profile.pocketCornerMouth)
+    var sideLipOverlap = unitsToPixels && sideMouth > 0
+      ? unitsToPixels * sideMouth * TABLECLOTH_SIDE_LIP_OVERLAP_RATIO
+      : null
+    var cornerLipOverlap = unitsToPixels && cornerMouth > 0
+      ? unitsToPixels * cornerMouth * TABLECLOTH_CORNER_LIP_OVERLAP_RATIO
+      : 0
+
+    var signatureParts = []
+    for (var i = 0; i < lineNames.length; i++) {
+      var line = points[lineNames[i]]
+      if (!line || !isFinite(line.x1) || !isFinite(line.y1) || !isFinite(line.x2) || !isFinite(line.y2)) return null
+      signatureParts.push([line.x1, line.y1, line.x2, line.y2].join(','))
+    }
+
+    var holes = ee.holesPositions || []
+    for (var holeIndex = 0; holeIndex < holes.length; holeIndex++) {
+      var hole = holes[holeIndex]
+      signatureParts.push([hole.x, hole.y, hole.y1].join(','))
+    }
+    signatureParts.push([tableWidthUnits, sideMouth, cornerMouth].join(','))
+
+    function findSidePocket(centerX, edgeY, isTop) {
+      for (var i = 0; i < holes.length; i++) {
+        var hole = holes[i]
+        if (Math.abs(hole.x - centerX) > 2 || !isFinite(hole.y1)) continue
+        if ((isTop && hole.y < edgeY && hole.y1 > edgeY) || (!isTop && hole.y > edgeY && hole.y1 < edgeY)) {
+          var depth = Math.abs(hole.y1 - edgeY)
+          var overlap = Math.min(depth, sideLipOverlap == null ? depth * 0.5 : sideLipOverlap)
+          return isTop ? hole.y1 - overlap : hole.y1 + overlap
+        }
+      }
+      return null
+    }
+
+    var topCenterX = (points.top1.x2 + points.top2.x1) * 0.5
+    var bottomCenterX = (points.bottom1.x2 + points.bottom2.x1) * 0.5
+    return {
+      points: points,
+      topPocketY: findSidePocket(topCenterX, points.top1.y1, true),
+      bottomPocketY: findSidePocket(bottomCenterX, points.bottom1.y1, false),
+      cornerPocketOverlap: cornerLipOverlap,
+      signature: signatureParts.join(':')
+    }
+  }
+
+  function clipTableSurfaceMask(context, geometry, scaleX, scaleY) {
+    var points = geometry && geometry.points
+    if (!points || !scaleX || !scaleY) return null
+    var top1 = points.top1
+    var top2 = points.top2
+    var bottom1 = points.bottom1
+    var bottom2 = points.bottom2
+    var left = points.left
+    var right = points.right
+    var x = function (value) { return value / scaleX }
+    var y = function (value) { return value / scaleY }
+    var centerTopX = (top1.x2 + top2.x1) * 0.5
+    var centerBottomX = (bottom1.x2 + bottom2.x1) * 0.5
+
+    context.save()
+    context.globalCompositeOperation = 'source-over'
+    context.beginPath()
+    context.moveTo(x(top1.x1), y(top1.y1))
+    context.lineTo(x(top1.x2), y(top1.y2))
+    if (geometry.topPocketY == null) {
+      context.lineTo(x(top2.x1), y(top2.y1))
+    } else {
+      var topControlY = geometry.topPocketY * 2 - (top1.y2 + top2.y1) * 0.5
+      context.quadraticCurveTo(x(centerTopX), y(topControlY), x(top2.x1), y(top2.y1))
+    }
+    context.lineTo(x(top2.x2), y(top2.y2))
+    if (geometry.cornerPocketOverlap > 0) {
+      context.bezierCurveTo(
+        x(top2.x2 + geometry.cornerPocketOverlap), y(top2.y2),
+        x(right.x1), y(right.y1 - geometry.cornerPocketOverlap),
+        x(right.x1), y(right.y1)
+      )
+    } else {
+      context.lineTo(x(right.x1), y(right.y1))
+    }
+    context.lineTo(x(right.x2), y(right.y2))
+    if (geometry.cornerPocketOverlap > 0) {
+      context.bezierCurveTo(
+        x(right.x2), y(right.y2 + geometry.cornerPocketOverlap),
+        x(bottom2.x2 + geometry.cornerPocketOverlap), y(bottom2.y2),
+        x(bottom2.x2), y(bottom2.y2)
+      )
+    } else {
+      context.lineTo(x(bottom2.x2), y(bottom2.y2))
+    }
+    context.lineTo(x(bottom2.x1), y(bottom2.y1))
+    if (geometry.bottomPocketY == null) {
+      context.lineTo(x(bottom1.x2), y(bottom1.y2))
+    } else {
+      var bottomControlY = geometry.bottomPocketY * 2 - (bottom2.y1 + bottom1.y2) * 0.5
+      context.quadraticCurveTo(x(centerBottomX), y(bottomControlY), x(bottom1.x2), y(bottom1.y2))
+    }
+    context.lineTo(x(bottom1.x1), y(bottom1.y1))
+    if (geometry.cornerPocketOverlap > 0) {
+      context.bezierCurveTo(
+        x(bottom1.x1 - geometry.cornerPocketOverlap), y(bottom1.y1),
+        x(left.x2), y(left.y2 + geometry.cornerPocketOverlap),
+        x(left.x2), y(left.y2)
+      )
+    } else {
+      context.lineTo(x(left.x2), y(left.y2))
+    }
+    context.lineTo(x(left.x1), y(left.y1))
+    if (geometry.cornerPocketOverlap > 0) {
+      context.bezierCurveTo(
+        x(left.x1), y(left.y1 - geometry.cornerPocketOverlap),
+        x(top1.x1 - geometry.cornerPocketOverlap), y(top1.y1),
+        x(top1.x1), y(top1.y1)
+      )
+    }
+    context.closePath()
+    context.fillStyle = '#fff'
+    context.fill()
+    context.restore()
+
+    var minX = Math.min(left.x1, left.x2, top1.x1, bottom1.x1)
+    var maxX = Math.max(right.x1, right.x2, top2.x2, bottom2.x2)
+    var minY = Math.min(top1.y1, top1.y2, top2.y1, top2.y2)
+    var maxY = Math.max(bottom1.y1, bottom1.y2, bottom2.y1, bottom2.y2)
+    if (maxX <= minX || maxY <= minY) return null
+    return {
+      x: minX / scaleX,
+      y: minY / scaleY,
+      width: (maxX - minX) / scaleX,
+      height: (maxY - minY) / scaleY
+    }
+  }
+
+  function getTableclothBounds(tablecloth, plp) {
     var parent = tablecloth && tablecloth.parent
-    if (!parent) return null
+    var geometry = getTableSurfaceGeometry(plp)
+    if (!parent || !geometry) return null
     var children = parent.children || []
     for (var i = 0; i < children.length; i++) {
       var table = children[i]
@@ -264,18 +417,36 @@
 
       var frameX = textureFrame.x || 0
       var frameY = textureFrame.y || 0
-      var frameSignature = [frameX, frameY, textureFrame.width, textureFrame.height].join(':')
+      var frameSignature = [
+        'polygon-mask-v1',
+        frameX,
+        frameY,
+        textureFrame.width,
+        textureFrame.height,
+        table.width,
+        table.height,
+        geometry.signature
+      ].join(':')
       var maskCanvas = table.__plpInteriorMaskCanvas
+      var surfaceCanvas = table.__plpInteriorSurfaceCanvas
       if (table.__plpInteriorMaskSource !== source || table.__plpInteriorMaskFrame !== frameSignature) {
         if (!maskCanvas) {
           maskCanvas = document.createElement('canvas')
           table.__plpInteriorMaskCanvas = maskCanvas
         }
+        if (!surfaceCanvas) {
+          surfaceCanvas = document.createElement('canvas')
+          table.__plpInteriorSurfaceCanvas = surfaceCanvas
+        }
         maskCanvas.width = textureFrame.width
         maskCanvas.height = textureFrame.height
+        surfaceCanvas.width = textureFrame.width
+        surfaceCanvas.height = textureFrame.height
         var maskContext = maskCanvas.getContext('2d')
+        var surfaceContext = surfaceCanvas.getContext('2d')
         maskContext.clearRect(0, 0, maskCanvas.width, maskCanvas.height)
-        maskContext.drawImage(
+        surfaceContext.clearRect(0, 0, surfaceCanvas.width, surfaceCanvas.height)
+        surfaceContext.drawImage(
           source,
           frameX,
           frameY,
@@ -283,30 +454,22 @@
           textureFrame.height,
           0,
           0,
-          maskCanvas.width,
-          maskCanvas.height
+          surfaceCanvas.width,
+          surfaceCanvas.height
         )
-        var pixels = maskContext.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data
-        var minX = maskCanvas.width
-        var minY = maskCanvas.height
-        var maxX = -1
-        var maxY = -1
-        for (var y = 0; y < maskCanvas.height; y++) {
-          for (var x = 0; x < maskCanvas.width; x++) {
-            if (pixels[(y * maskCanvas.width + x) * 4 + 3] === 0) continue
-            if (x < minX) minX = x
-            if (x > maxX) maxX = x
-            if (y < minY) minY = y
-            if (y > maxY) maxY = y
-          }
-        }
-        if (maxX < minX || maxY < minY) return null
-        table.__plpInteriorAlphaBounds = { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 }
+        var surfaceBounds = clipTableSurfaceMask(
+          maskContext,
+          geometry,
+          table.width / maskCanvas.width,
+          table.height / maskCanvas.height
+        )
+        if (!surfaceBounds) return null
+        table.__plpInteriorGeometryBounds = surfaceBounds
         table.__plpInteriorMaskSource = source
         table.__plpInteriorMaskFrame = frameSignature
       }
 
-      var alphaBounds = table.__plpInteriorAlphaBounds
+      var surfaceBounds = table.__plpInteriorGeometryBounds
       var scaleX = table.width / maskCanvas.width
       var scaleY = table.height / maskCanvas.height
       var tableX = table.x - (table.anchor ? table.anchor.x * table.width : 0)
@@ -317,22 +480,137 @@
         width: table.width,
         height: table.height,
         maskImage: maskCanvas,
+        surfaceImage: surfaceCanvas,
         maskSource: source,
         maskFrame: frameSignature,
-        maskRect: { x: tableX, y: tableY, width: table.width, height: table.height },
         interiorRect: {
-          x: tableX + alphaBounds.x * scaleX,
-          y: tableY + alphaBounds.y * scaleY,
-          width: alphaBounds.width * scaleX,
-          height: alphaBounds.height * scaleY
+          x: tableX + surfaceBounds.x * scaleX,
+          y: tableY + surfaceBounds.y * scaleY,
+          width: surfaceBounds.width * scaleX,
+          height: surfaceBounds.height * scaleY
         }
       }
     }
     return null
   }
 
-  function fitTableclothToBands(tablecloth, frameName) {
-    var bounds = getTableclothBounds(tablecloth)
+  function analyzePrintArtwork(sourceCanvas, tablecloth) {
+    var sourceContext = sourceCanvas.getContext('2d')
+    if (!sourceContext) return null
+    var sourcePixels = sourceContext.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height).data
+    var minX = sourceCanvas.width
+    var minY = sourceCanvas.height
+    var maxX = -1
+    var maxY = -1
+    for (var y = 0; y < sourceCanvas.height; y++) {
+      for (var x = 0; x < sourceCanvas.width; x++) {
+        if (sourcePixels[(y * sourceCanvas.width + x) * 4 + 3] === 0) continue
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    if (maxX < minX || maxY < minY) return null
+
+    var contentWidth = maxX - minX + 1
+    var contentHeight = maxY - minY + 1
+    var contentCanvas = tablecloth.__plpPrintContentCanvas
+    if (!contentCanvas) {
+      contentCanvas = document.createElement('canvas')
+      tablecloth.__plpPrintContentCanvas = contentCanvas
+    }
+    if (contentCanvas.width !== contentWidth || contentCanvas.height !== contentHeight) {
+      contentCanvas.width = contentWidth
+      contentCanvas.height = contentHeight
+    }
+    var contentContext = contentCanvas.getContext('2d')
+    contentContext.clearRect(0, 0, contentWidth, contentHeight)
+    contentContext.drawImage(sourceCanvas, minX, minY, contentWidth, contentHeight, 0, 0, contentWidth, contentHeight)
+
+    var sampleSize = PRINT_DETAIL_SAMPLE_SIZE
+    var sampleWidth = contentWidth >= contentHeight ? sampleSize : Math.max(8, Math.round(sampleSize * contentWidth / contentHeight))
+    var sampleHeight = contentHeight > contentWidth ? sampleSize : Math.max(8, Math.round(sampleSize * contentHeight / contentWidth))
+    var sampleCanvas = tablecloth.__plpPrintDetailCanvas
+    if (!sampleCanvas) {
+      sampleCanvas = document.createElement('canvas')
+      tablecloth.__plpPrintDetailCanvas = sampleCanvas
+    }
+    if (sampleCanvas.width !== sampleWidth || sampleCanvas.height !== sampleHeight) {
+      sampleCanvas.width = sampleWidth
+      sampleCanvas.height = sampleHeight
+    }
+    var sampleContext = sampleCanvas.getContext('2d')
+    sampleContext.clearRect(0, 0, sampleWidth, sampleHeight)
+    sampleContext.drawImage(contentCanvas, 0, 0, sampleWidth, sampleHeight)
+    var samplePixels = sampleContext.getImageData(0, 0, sampleWidth, sampleHeight).data
+    var edgeCount = 0
+    var comparisonCount = 0
+    function comparePixels(indexA, indexB) {
+      if (samplePixels[indexA + 3] <= PRINT_DETAIL_ALPHA_THRESHOLD || samplePixels[indexB + 3] <= PRINT_DETAIL_ALPHA_THRESHOLD) return
+      comparisonCount++
+      var difference = Math.max(
+        Math.abs(samplePixels[indexA] - samplePixels[indexB]),
+        Math.abs(samplePixels[indexA + 1] - samplePixels[indexB + 1]),
+        Math.abs(samplePixels[indexA + 2] - samplePixels[indexB + 2]),
+        Math.abs(samplePixels[indexA + 3] - samplePixels[indexB + 3])
+      )
+      if (difference >= PRINT_DETAIL_COLOR_THRESHOLD) edgeCount++
+    }
+    for (var sampleY = 0; sampleY < sampleHeight; sampleY++) {
+      for (var sampleX = 0; sampleX < sampleWidth; sampleX++) {
+        var index = (sampleY * sampleWidth + sampleX) * 4
+        if (sampleX + 1 < sampleWidth) comparePixels(index, index + 4)
+        if (sampleY + 1 < sampleHeight) comparePixels(index, index + sampleWidth * 4)
+      }
+    }
+
+    return {
+      canvas: contentCanvas,
+      width: contentWidth,
+      height: contentHeight,
+      coverage: contentWidth * contentHeight / (sourceCanvas.width * sourceCanvas.height),
+      detailDensity: comparisonCount ? edgeCount / comparisonCount : 0
+    }
+  }
+
+  function flattenPrintArtwork(sourceCanvas, bounds, printRect, tablecloth) {
+    var flattenedCanvas = tablecloth.__plpFlattenedPrintCanvas
+    if (!flattenedCanvas) {
+      flattenedCanvas = document.createElement('canvas')
+      tablecloth.__plpFlattenedPrintCanvas = flattenedCanvas
+    }
+    var maskCanvas = bounds.maskImage
+    var surfaceCanvas = bounds.surfaceImage
+    if (flattenedCanvas.width !== surfaceCanvas.width || flattenedCanvas.height !== surfaceCanvas.height) {
+      flattenedCanvas.width = surfaceCanvas.width
+      flattenedCanvas.height = surfaceCanvas.height
+    }
+    var context = flattenedCanvas.getContext('2d')
+    var scaleX = bounds.width / flattenedCanvas.width
+    var scaleY = bounds.height / flattenedCanvas.height
+    context.globalCompositeOperation = 'source-over'
+    context.clearRect(0, 0, flattenedCanvas.width, flattenedCanvas.height)
+    context.drawImage(surfaceCanvas, 0, 0)
+    context.drawImage(
+      sourceCanvas,
+      0,
+      0,
+      sourceCanvas.width,
+      sourceCanvas.height,
+      (printRect.x - bounds.x) / scaleX,
+      (printRect.y - bounds.y) / scaleY,
+      printRect.width / scaleX,
+      printRect.height / scaleY
+    )
+    context.globalCompositeOperation = 'destination-in'
+    context.drawImage(maskCanvas, 0, 0)
+    context.globalCompositeOperation = 'source-over'
+    return flattenedCanvas
+  }
+
+  function fitTableclothToBands(tablecloth, frameName, plp) {
+    var bounds = getTableclothBounds(tablecloth, plp)
     var game = tablecloth && tablecloth.game
     var frameData = game && game.cache.getFrameData('pak_prints')
     var frame = frameData && frameData.getFrameByName(frameName)
@@ -365,18 +643,46 @@
       frame.spriteSourceSizeH || frame.height
     )
 
-    var availableWidth = bounds.interiorRect.width * TABLECLOTH_INTERIOR_SCALE
-    var availableHeight = bounds.interiorRect.height * TABLECLOTH_INTERIOR_SCALE
-    var fitScale = Math.min(availableWidth / sourceWidth, availableHeight / sourceHeight)
-    var printWidth = sourceWidth * fitScale
-    var printHeight = sourceHeight * fitScale
-    var printRect = {
-      x: bounds.interiorRect.x + (bounds.interiorRect.width - printWidth) * 0.5,
-      y: bounds.interiorRect.y + (bounds.interiorRect.height - printHeight) * 0.5,
-      width: printWidth,
-      height: printHeight
+    var artwork = analyzePrintArtwork(sourceCanvas, tablecloth)
+    if (!artwork) return false
+    var isFlagPrint = frameName.indexOf('print_flag') === 0
+    var isTableSilhouette = frameName === 'print_inca'
+    var isDetailedHorizontal = !isFlagPrint && !isTableSilhouette &&
+      artwork.width / artwork.height >= TABLECLOTH_DETAIL_ASPECT_RATIO &&
+      artwork.coverage >= TABLECLOTH_DETAIL_MIN_COVERAGE &&
+      artwork.detailDensity >= TABLECLOTH_DETAIL_DENSITY_THRESHOLD
+    var sourceToFlatten = artwork.canvas
+    var printSourceWidth = artwork.width
+    var printSourceHeight = artwork.height
+    var printRect
+    if (isTableSilhouette) {
+      printRect = {
+        x: bounds.interiorRect.x,
+        y: bounds.interiorRect.y,
+        width: bounds.interiorRect.width,
+        height: bounds.interiorRect.height
+      }
+    } else if (isDetailedHorizontal) {
+      printRect = {
+        x: bounds.interiorRect.x,
+        y: bounds.interiorRect.y,
+        width: bounds.interiorRect.width,
+        height: bounds.interiorRect.height
+      }
+    } else {
+      var availableWidth = bounds.interiorRect.width
+      var availableHeight = bounds.interiorRect.height
+      var fitScale = Math.min(availableWidth / printSourceWidth, availableHeight / printSourceHeight)
+      var printWidth = printSourceWidth * fitScale
+      printRect = {
+        x: bounds.interiorRect.x + (availableWidth - printWidth) * 0.5,
+        y: bounds.interiorRect.y,
+        width: printWidth,
+        height: availableHeight
+      }
     }
 
+    var printSource = flattenPrintArtwork(sourceToFlatten, bounds, printRect, tablecloth)
     var bitmapWidth = Math.max(1, Math.round(bounds.width))
     var bitmapHeight = Math.max(1, Math.round(bounds.height))
     var bitmap = tablecloth.__plpMaskedBitmapData
@@ -386,7 +692,7 @@
       tablecloth.__plpMaskedBitmapData = bitmap
     }
     bitmap.clear()
-    bitmap.alphaMask(sourceCanvas, bounds.maskImage, printRect, bounds.maskRect)
+    bitmap.context.drawImage(printSource, 0, 0, bitmapWidth, bitmapHeight)
     bitmap.render()
 
     tablecloth.loadTexture(bitmap)
@@ -402,8 +708,8 @@
     return true
   }
 
-  function isTableclothFitted(tablecloth, frameName) {
-    var bounds = getTableclothBounds(tablecloth)
+  function isTableclothFitted(tablecloth, frameName, plp) {
+    var bounds = getTableclothBounds(tablecloth, plp)
     var frame = tablecloth && tablecloth._frame
     var bitmap = tablecloth && tablecloth.__plpMaskedBitmapData
     if (!bounds || !frame || !bitmap || !tablecloth.anchor || !tablecloth.scale) return false
@@ -445,8 +751,8 @@
 
     function updateTablecloth() {
       try {
-        if (isTableclothFitted(tablecloth, frameName)) return
-        if (!fitTableclothToBands(tablecloth, frameName)) {
+        if (isTableclothFitted(tablecloth, frameName, plp)) return
+        if (!fitTableclothToBands(tablecloth, frameName, plp)) {
           tablecloth.visible = false
           return
         }
@@ -507,7 +813,7 @@
       var gameScreen = plp.ER.screenGame
       var printIndex = plp.ctrl && plp.ctrl.getPrint ? plp.ctrl.getPrint() : -1
       var frameName = gameScreen && gameScreen.printsNames && gameScreen.printsNames[printIndex]
-      if (gameScreen && gameScreen.bg_prints && gameScreen.screenGroup && gameScreen.screenGroup.visible && frameName && !isTableclothFitted(gameScreen.bg_prints, frameName)) {
+      if (gameScreen && gameScreen.bg_prints && gameScreen.screenGroup && gameScreen.screenGroup.visible && frameName && !isTableclothFitted(gameScreen.bg_prints, frameName, plp)) {
         refreshGamePrint(plp, printIndex)
       }
       rewireGamePrintButtons(plp.ER)
