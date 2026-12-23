@@ -47,7 +47,7 @@
     var now = Date.now()
     profile.user_id = isGuest ? 'local-player' : String(payload.id || payload.user_id || payload.uid || 'local-player')
     if (!isGuest && payload.displayName) profile.displayName = payload.displayName
-    if (!isGuest && payload.photoURL) profile.photoURL = payload.photoURL
+    profile.photoURL = base.photoURL || 'mascot.webp'
     if (!isGuest && payload.email) profile.email = payload.email
     if (payload.country && payload.country !== 'unknown' && payload.country.length >= 3) profile.country = payload.country
     profile.createTime = now

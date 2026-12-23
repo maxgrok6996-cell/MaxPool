@@ -206,7 +206,7 @@ function createLocalUser(payload) {
     prints: Array.isArray(guestProfile.prints) ? guestProfile.prints.slice() : [],
     user_id: userId,
     displayName: isGuest ? guestProfile.displayName : payload.displayName || guestProfile.displayName,
-    photoURL: isGuest ? guestProfile.photoURL : payload.photoURL || guestProfile.photoURL,
+    photoURL: guestProfile.photoURL,
     email: isGuest ? '' : payload.email || '',
     providerId: payload.providerId || guestProfile.providerId,
     country: guestProfile.country || payload.country || 'unknown',

@@ -14,7 +14,7 @@
 
   return {
     displayName: 'King',
-    photoURL: 'picture.png',
+    photoURL: 'mascot.webp',
     email: '',
     providerId: 'local',
     country: 'DEU',

@@ -114,6 +114,7 @@
    * ------------------------------------------------------------------ */
   var VIP_KEY = 'plp_vip_badge'
   var VIP_GLOW_KEY = 'plp_vip_badge_glow'
+  var PROFILE_FRAME_KEY = 'plp_profile_gold_frame'
   var PULSE_PERIOD_MS = 1100
 
   function badgeShape(ctx, w, h, cut) {
@@ -441,6 +442,134 @@
     } catch (error) {}
   }
 
+  function fitMenuProfileAvatar(plp) {
+    try {
+      var screen = plp.ER && plp.ER.screenLevelSelection
+      var picture = screen && screen.picture
+      var mask = picture && picture._mask
+      var frame = picture && picture.texture && picture.texture.frame
+      var shape = mask && mask.graphicsData && mask.graphicsData[0] && mask.graphicsData[0].shape
+      if (!mask || !mask.scale || !frame || !shape || !shape.width || !shape.height) return
+
+      var scaleX = frame.width / shape.width
+      var scaleY = frame.height / shape.height
+      if (!isFinite(scaleX) || !isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) return
+      if (Math.abs(mask.scale.x - scaleX) > 0.001 || Math.abs(mask.scale.y - scaleY) > 0.001) {
+        mask.scale.set(scaleX, scaleY)
+      }
+    } catch (error) {}
+  }
+
+  function buildProfileFrameCanvas() {
+    var canvas = document.createElement('canvas')
+    canvas.width = 512
+    canvas.height = 480
+    var ctx = canvas.getContext('2d')
+    var gold = ctx.createLinearGradient(0, 22, 0, 458)
+    gold.addColorStop(0, '#fff4b8')
+    gold.addColorStop(0.12, '#e7b53a')
+    gold.addColorStop(0.27, '#9b630d')
+    gold.addColorStop(0.43, '#ffe58a')
+    gold.addColorStop(0.58, '#b87812')
+    gold.addColorStop(0.76, '#f2ca55')
+    gold.addColorStop(0.9, '#8d5709')
+    gold.addColorStop(1, '#ffe9a0')
+
+    function drawOutline() {
+      ctx.beginPath()
+      ctx.moveTo(48, 42)
+      ctx.lineTo(84, 32)
+      ctx.bezierCurveTo(184, 26, 341, 29, 448, 36)
+      ctx.quadraticCurveTo(469, 39, 468, 61)
+      ctx.lineTo(468, 171)
+      ctx.lineTo(477, 188)
+      ctx.lineTo(469, 422)
+      ctx.quadraticCurveTo(468, 446, 445, 444)
+      ctx.lineTo(268, 440)
+      ctx.lineTo(76, 449)
+      ctx.quadraticCurveTo(51, 450, 49, 427)
+      ctx.lineTo(43, 173)
+      ctx.lineTo(34, 149)
+      ctx.lineTo(43, 127)
+      ctx.lineTo(38, 66)
+      ctx.quadraticCurveTo(38, 47, 48, 42)
+      ctx.closePath()
+    }
+
+    ctx.lineJoin = 'round'
+    ctx.lineCap = 'round'
+    ctx.save()
+    ctx.shadowColor = 'rgba(35, 18, 0, 0.78)'
+    ctx.shadowBlur = 12
+    ctx.shadowOffsetY = 4
+    drawOutline()
+    ctx.lineWidth = 27
+    ctx.strokeStyle = '#503000'
+    ctx.stroke()
+    ctx.restore()
+
+    drawOutline()
+    ctx.lineWidth = 20
+    ctx.strokeStyle = '#76500d'
+    ctx.stroke()
+    drawOutline()
+    ctx.lineWidth = 13
+    ctx.strokeStyle = gold
+    ctx.stroke()
+    drawOutline()
+    ctx.lineWidth = 3
+    ctx.strokeStyle = 'rgba(255, 249, 215, 0.86)'
+    ctx.stroke()
+    drawOutline()
+    ctx.setLineDash([2, 11])
+    ctx.lineWidth = 1.5
+    ctx.strokeStyle = 'rgba(255, 255, 235, 0.62)'
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    return canvas
+  }
+
+  function ensureMenuProfileFrame(plp) {
+    try {
+      var game = plp.game
+      var screen = plp.ER && plp.ER.screenLevelSelection
+      var picture = screen && screen.picture
+      var parent = picture && picture.parent
+      if (!game || !game.cache || !screen || !picture || !parent || picture.exists === false) return
+
+      if (!game.cache.checkImageKey(PROFILE_FRAME_KEY)) {
+        game.cache.addImage(PROFILE_FRAME_KEY, '', buildProfileFrameCanvas())
+      }
+
+      var frame = screen.__plpGoldProfileFrame
+      if (frame && (frame.exists === false || frame.__plpTargetPicture !== picture)) {
+        if (frame.destroy) frame.destroy()
+        frame = null
+        screen.__plpGoldProfileFrame = null
+      }
+      if (!frame) {
+        frame = game.add.image(0, 0, PROFILE_FRAME_KEY)
+        frame.anchor.set(0.5, 0.5)
+        frame.inputEnabled = false
+        frame.__plpTargetPicture = picture
+        if (typeof parent.add === 'function') parent.add(frame)
+        else if (typeof parent.addChild === 'function') parent.addChild(frame)
+        else {
+          frame.destroy()
+          return
+        }
+        screen.__plpGoldProfileFrame = frame
+      }
+
+      frame.x = picture.x
+      frame.y = picture.y
+      frame.width = picture.width + 16
+      frame.height = picture.height + 4
+      frame.visible = picture.visible !== false
+    } catch (error) {}
+  }
+
   function startDecorations(plp) {
     var game = plp.game
     if (!game) return
@@ -483,6 +612,8 @@
       try {
         applyCopyright()
         equalizePlayerProfile(plp)
+        fitMenuProfileAvatar(plp)
+        ensureMenuProfileFrame(plp)
       } catch (error) {}
       try {
         if (!game.world || !ensureBadgeTexture()) return
